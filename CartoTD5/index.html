@@ -208,8 +208,13 @@
 
         <!-- Zone inférieure : Boussole 3D + Sélecteur compact des POI -->
         <div class="flex flex-col items-center justify-end pointer-events-none">
-            <!-- Espace transparent réservé au rendu de la Boussole 3D HUD -->
-            <div class="h-32 sm:h-36 w-full"></div>
+            <!-- Zone tactile dédiée à la rotation manuelle de la rose des vents + bouton Reset Nord -->
+            <div class="relative h-36 sm:h-40 w-full flex items-center justify-center">
+                <div id="compass-touch-zone" class="w-40 h-40 rounded-full pointer-events-auto cursor-grab active:cursor-grabbing flex items-end justify-center" title="Faites glisser pour tourner la rose des vents"></div>
+                <button id="btn-reset-dial" class="hidden pointer-events-auto absolute bottom-2 right-4 sm:right-auto sm:translate-x-28 glass-panel active:scale-95 transition rounded-full px-2.5 py-1 text-[10px] font-bold text-sky-300 border-sky-400/40 shadow-md cursor-pointer">
+                    ↺ Nord Cadran
+                </button>
+            </div>
 
             <!-- Carte de guidage de la cible verrouillée -->
             <div class="glass-panel rounded-2xl px-4 py-2.5 pointer-events-auto flex items-center justify-between gap-3 w-full max-w-md mb-2 border-sky-500/30">
@@ -263,6 +268,12 @@
             deviceQuaternion: new THREE.Quaternion(),
             smoothedQuaternion: new THREE.Quaternion(),
             offsetQuaternion: new THREE.Quaternion(),
+
+            // Rotation manuelle au doigt de la rose des vents (indépendante de la flèche centrale)
+            dialManualAngle: 0,
+            isDraggingDial: false,
+            dialDragStartPointerAngle: 0,
+            dialDragStartRotation: 0,
 
             // Points d'intérêt géolocalisés
             pois: [],
@@ -382,23 +393,15 @@
         compassScene.add(compassRoot);
 
         // Boîtier externe de la boussole
+        const bezelMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.85, roughness: 0.25 });
         const bezelMesh = new THREE.Mesh(
             new THREE.TorusGeometry(1.45, 0.08, 24, 64),
-            new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.85, roughness: 0.25 })
+            bezelMat
         );
         bezelMesh.rotation.x = Math.PI / 2;
         compassRoot.add(bezelMesh);
 
-        // Repère fixe supérieur (direction visée par la caméra)
-        const lubberMesh = new THREE.Mesh(
-            new THREE.ConeGeometry(0.11, 0.24, 4),
-            new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
-        );
-        lubberMesh.position.set(0, 0.12, -1.52);
-        lubberMesh.rotation.x = Math.PI / 2;
-        compassRoot.add(lubberMesh);
-
-        // Cadran rotatif de la boussole
+        // Cadran rotatif manuellement au doigt (Rose des vents N, E, S, O + marqueur de cible)
         const compassDialGroup = new THREE.Group();
         compassRoot.add(compassDialGroup);
 
@@ -454,42 +457,47 @@
         );
         compassDialGroup.add(dialDisc);
 
-        // Aiguille magnétique Nord (Rouge) / Sud (Blanche)
-        const needleNorth = new THREE.Mesh(
-            new THREE.ConeGeometry(0.14, 0.65, 4),
-            new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x991b1b })
-        );
-        needleNorth.rotation.x = -Math.PI / 2;
-        needleNorth.position.set(0, 0.08, -0.35);
-        compassDialGroup.add(needleNorth);
+        // Marqueur lumineux sur le pourtour du cadran indiquant l'azimut de la cible sélectionnée
+        const targetBeaconGroup = new THREE.Group();
+        compassDialGroup.add(targetBeaconGroup);
 
-        const needleSouth = new THREE.Mesh(
-            new THREE.ConeGeometry(0.14, 0.65, 4),
-            new THREE.MeshStandardMaterial({ color: 0xf1f5f9 })
-        );
-        needleSouth.rotation.x = Math.PI / 2;
-        needleSouth.position.set(0, 0.08, 0.35);
-        compassDialGroup.add(needleSouth);
-
-        const pivot = new THREE.Mesh(
-            new THREE.SphereGeometry(0.12, 16, 16),
-            new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.9, roughness: 0.2 })
-        );
-        compassRoot.add(pivot);
-
-        // Flèche dynamique pointant vers la cible sélectionnée
-        const targetGuideGroup = new THREE.Group();
-        compassRoot.add(targetGuideGroup);
-
-        const guideArrowMat = new THREE.MeshStandardMaterial({
+        const targetBeaconMat = new THREE.MeshStandardMaterial({
             color: 0x10b981,
             emissive: 0x059669,
-            emissiveIntensity: 0.65
+            emissiveIntensity: 0.8
         });
-        const guideArrow = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.35, 3), guideArrowMat);
-        guideArrow.rotation.x = -Math.PI / 2;
-        guideArrow.position.set(0, 0.18, -1.24);
-        targetGuideGroup.add(guideArrow);
+        const targetBeaconMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.12, 0), targetBeaconMat);
+        targetBeaconMesh.position.set(0, 0.14, -1.32);
+        targetBeaconGroup.add(targetBeaconMesh);
+
+        // Groupe central indépendant : Flèche du milieu pilotée uniquement par l'orientation du téléphone
+        const centerNeedleGroup = new THREE.Group();
+        compassRoot.add(centerNeedleGroup);
+
+        // Flèche centrale avant (indique la direction de visée / cap réel du téléphone)
+        const needleForward = new THREE.Mesh(
+            new THREE.ConeGeometry(0.18, 0.82, 4),
+            new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.65 })
+        );
+        needleForward.rotation.x = -Math.PI / 2;
+        needleForward.position.set(0, 0.13, -0.42);
+        centerNeedleGroup.add(needleForward);
+
+        // Contrepoids arrière de l'aiguille centrale
+        const needleTail = new THREE.Mesh(
+            new THREE.ConeGeometry(0.15, 0.65, 4),
+            new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.35 })
+        );
+        needleTail.rotation.x = Math.PI / 2;
+        needleTail.position.set(0, 0.13, 0.34);
+        centerNeedleGroup.add(needleTail);
+
+        const pivot = new THREE.Mesh(
+            new THREE.SphereGeometry(0.14, 16, 16),
+            new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.9, roughness: 0.2 })
+        );
+        pivot.position.y = 0.13;
+        compassRoot.add(pivot);
 
         // ============================================================================
         // 4. CALIBRATION RIGOUREUSE DE L'ORIENTATION SMARTPHONE (QUATERNIONS)
@@ -700,8 +708,8 @@
             const poi = state.pois.find(p => p.id === id);
             if (!poi) return;
 
-            guideArrowMat.color.setHex(poi.color.int);
-            guideArrowMat.emissive.setHex(poi.color.int);
+            targetBeaconMat.color.setHex(poi.color.int);
+            targetBeaconMat.emissive.setHex(poi.color.int);
 
             state.pois.forEach(p => {
                 if (p.id === id) {
@@ -897,8 +905,94 @@
         // ============================================================================
         document.getElementById('btn-start-ar').addEventListener('click', startRealHardwareAR);
 
+        // --- Interaction tactile au doigt sur la rose des vents (cadran rotatif) ---
+        const compassTouchZone = document.getElementById('compass-touch-zone');
+        const btnResetDial = document.getElementById('btn-reset-dial');
+
+        function getDialPointerAngle(clientX, clientY) {
+            const rect = compassTouchZone.getBoundingClientRect();
+            const cx = rect.left + rect.width / 2;
+            const cy = rect.top + rect.height / 2;
+            return Math.atan2(clientY - cy, clientX - cx);
+        }
+
+        function setDialManualRotation(angleRad) {
+            state.dialManualAngle = angleRad;
+            compassDialGroup.rotation.y = angleRad;
+
+            // Afficher le bouton de remise à zéro si le cadran n'est plus aligné au Nord en haut
+            const normalized = Math.abs(((angleRad + Math.PI) % (Math.PI * 2)) - Math.PI);
+            if (normalized > 0.04) {
+                btnResetDial.classList.remove('hidden');
+            } else {
+                btnResetDial.classList.add('hidden');
+            }
+        }
+
+        function onDialDragStart(clientX, clientY) {
+            state.isDraggingDial = true;
+            state.dialDragStartPointerAngle = getDialPointerAngle(clientX, clientY);
+            state.dialDragStartRotation = state.dialManualAngle;
+            // Retour visuel sur l'anneau extérieur
+            bezelMat.emissive.setHex(0x0284c7);
+            bezelMat.emissiveIntensity = 0.5;
+        }
+
+        function onDialDragMove(clientX, clientY) {
+            if (!state.isDraggingDial) return;
+            const currentPointerAngle = getDialPointerAngle(clientX, clientY);
+            const deltaAngle = currentPointerAngle - state.dialDragStartPointerAngle;
+            // Sens horaire écran -> rotation autour de l'axe Y Three.js
+            setDialManualRotation(state.dialDragStartRotation - deltaAngle);
+        }
+
+        function onDialDragEnd() {
+            if (!state.isDraggingDial) return;
+            state.isDraggingDial = false;
+            bezelMat.emissive.setHex(0x000000);
+            bezelMat.emissiveIntensity = 0;
+        }
+
+        // Événements tactiles natifs (mobile) + Pointer (hybride)
+        compassTouchZone.addEventListener('touchstart', (e) => {
+            if (e.touches.length > 0) {
+                e.stopPropagation();
+                onDialDragStart(e.touches[0].clientX, e.touches[0].clientY);
+            }
+        }, { passive: true });
+
+        window.addEventListener('touchmove', (e) => {
+            if (state.isDraggingDial && e.touches.length > 0) {
+                onDialDragMove(e.touches[0].clientX, e.touches[0].clientY);
+            }
+        }, { passive: true });
+
+        window.addEventListener('touchend', onDialDragEnd);
+        window.addEventListener('touchcancel', onDialDragEnd);
+
+        compassTouchZone.addEventListener('pointerdown', (e) => {
+            if (e.pointerType === 'touch') return;
+            e.stopPropagation();
+            onDialDragStart(e.clientX, e.clientY);
+        });
+        window.addEventListener('pointermove', (e) => {
+            if (e.pointerType === 'touch') return;
+            onDialDragMove(e.clientX, e.clientY);
+        });
+        window.addEventListener('pointerup', (e) => {
+            if (e.pointerType === 'touch') return;
+            onDialDragEnd();
+        });
+
+        btnResetDial.addEventListener('click', (e) => {
+            e.stopPropagation();
+            setDialManualRotation(0);
+            showToast('Rose des vents remise au Nord');
+        });
+
         // Sélection d'un objet 3D par toucher sur l'écran (Raycasting)
         canvas.addEventListener('pointerdown', (e) => {
+            if (state.isDraggingDial) return;
             pointerNDC.x = (e.clientX / window.innerWidth) * 2 - 1;
             pointerNDC.y = -(e.clientY / window.innerHeight) * 2 + 1;
             raycaster.setFromCamera(pointerNDC, worldCamera);
@@ -1004,21 +1098,24 @@
             // 2. Orientation 3D de la caméra AR (Quaternion capteur + Offset de calibration)
             if (state.hasOrientation) {
                 targetQuaternion.copy(state.offsetQuaternion).multiply(state.deviceQuaternion);
-                state.smoothedQuaternion.slerp(targetQuaternion, 0.2);
-                worldCamera.quaternion.copy(state.smoothedQuaternion);
+                worldCamera.quaternion.slerp(targetQuaternion, 0.22);
             }
 
-            // 3. Mise à jour de la Boussole 3D HUD
-            compassDialGroup.rotation.y = toRad(state.smoothedHeading);
+            // 3. Mise à jour de la Boussole 3D HUD :
+            // - La flèche centrale pivote avec l'orientation réelle du téléphone (indépendante du toucher sur le cadran)
+            centerNeedleGroup.rotation.y = -toRad(state.smoothedHeading);
 
+            // - La rose des vents conserve uniquement sa rotation manuelle au doigt
+            compassDialGroup.rotation.y = state.dialManualAngle;
+
+            // - Marqueur de destination positionné sur le pourtour du cadran à l'azimut de la cible
             const activePoi = state.pois.find(p => p.id === state.selectedPoiId);
             if (activePoi) {
-                targetGuideGroup.visible = true;
-                const relBearing = activePoi.bearing - state.smoothedHeading;
-                targetGuideGroup.rotation.y = -toRad(relBearing);
-                guideArrow.position.z = -1.24 - Math.sin(elapsed * 5) * 0.05;
+                targetBeaconGroup.visible = true;
+                targetBeaconGroup.rotation.y = -toRad(activePoi.bearing);
+                targetBeaconMesh.position.y = 0.14 + Math.sin(elapsed * 5) * 0.03;
             } else {
-                targetGuideGroup.visible = false;
+                targetBeaconGroup.visible = false;
             }
 
             // 4. Animation des balises 3D
