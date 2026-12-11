@@ -1,0 +1,1342 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Boussole 3D Intelligente - AR Géolocalisée</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            font-family: 'Inter', sans-serif;
+            background-color: #050811;
+            color: #f8fafc;
+        }
+        .mono {
+            font-family: 'JetBrains Mono', monospace;
+        }
+        /* Flux vidéo caméra en arrière-plan */
+        #camera-feed {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            object-fit: cover;
+            z-index: 1;
+            display: none;
+        }
+        /* Canvas Three.js principal */
+        #ar-canvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 2;
+            touch-action: none;
+        }
+        /* Calque des étiquettes 2D projetées depuis la 3D */
+        #labels-container {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 3;
+            pointer-events: none;
+            overflow: hidden;
+        }
+        .poi-label {
+            position: absolute;
+            transform: translate(-50%, -100%);
+            pointer-events: auto;
+            cursor: pointer;
+            transition: transform 0.15s ease, border-color 0.2s ease, background-color 0.2s ease;
+        }
+        .poi-label:hover {
+            transform: translate(-50%, -105%) scale(1.05);
+        }
+        /* Glassmorphism HUD */
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.72);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(148, 163, 184, 0.2);
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+        }
+        /* Custom scrollbar */
+        ::-webkit-scrollbar {
+            width: 5px;
+        }
+        ::-webkit-scrollbar-track {
+            background: rgba(15, 23, 42, 0.4);
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(56, 189, 248, 0.4);
+            border-radius: 9999px;
+        }
+        /* Range slider personnalisé */
+        input[type=range] {
+            -webkit-appearance: none;
+            background: transparent;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 18px;
+            width: 18px;
+            border-radius: 50%;
+            background: #38bdf8;
+            cursor: pointer;
+            margin-top: -6px;
+            box-shadow: 0 0 10px rgba(56, 189, 248, 0.8);
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 6px;
+            cursor: pointer;
+            background: rgba(148, 163, 184, 0.3);
+            border-radius: 999px;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Flux vidéo de la caméra arrière -->
+    <video id="camera-feed" autoplay playsinline muted></video>
+
+    <!-- Scène 3D Three.js -->
+    <canvas id="ar-canvas"></canvas>
+
+    <!-- Conteneur des étiquettes HTML projetées pour chaque POI 3D -->
+    <div id="labels-container"></div>
+
+    <!-- Interface HUD Principale -->
+    <div class="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-3 sm:p-5">
+        
+        <!-- Barre supérieure : Télémétrie & État des capteurs -->
+        <div class="flex flex-wrap items-start justify-between gap-2">
+            <!-- Bloc Cap & Coordonnées -->
+            <div class="glass-panel rounded-2xl p-3 sm:px-4 pointer-events-auto flex items-center gap-3 sm:gap-5">
+                <div class="flex flex-col">
+                    <span class="text-[10px] uppercase tracking-wider text-sky-400 font-semibold">Cap Magnétique</span>
+                    <div class="flex items-baseline gap-1.5">
+                        <span id="hud-heading" class="text-2xl sm:text-3xl font-bold mono text-white">0.0°</span>
+                        <span id="hud-cardinal" class="text-sm font-bold text-amber-400">N</span>
+                    </div>
+                </div>
+                <div class="h-8 w-px bg-slate-700/80"></div>
+                <div class="flex flex-col text-xs">
+                    <div class="flex items-center gap-1.5 text-slate-300">
+                        <span class="text-slate-400">GPS:</span>
+                        <span id="hud-coords" class="mono text-[11px] sm:text-xs">Acquisition...</span>
+                    </div>
+                    <div class="flex items-center gap-2 mt-0.5">
+                        <span id="hud-accuracy" class="text-[11px] text-slate-400">Précision: --</span>
+                        <span id="mode-badge" class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                            SIMULATION PC
+                        </span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Boutons d'action rapides & Voyants Capteurs -->
+            <div class="flex items-center gap-2 pointer-events-auto">
+                <!-- Voyants d'état -->
+                <div class="glass-panel rounded-2xl px-3 py-2 hidden md:flex items-center gap-3 text-xs">
+                    <div class="flex items-center gap-1.5" title="Caméra AR">
+                        <span id="dot-cam" class="w-2 h-2 rounded-full bg-slate-500"></span>
+                        <span class="text-slate-300">Cam</span>
+                    </div>
+                    <div class="flex items-center gap-1.5" title="Géolocalisation GPS">
+                        <span id="dot-gps" class="w-2 h-2 rounded-full bg-slate-500"></span>
+                        <span class="text-slate-300">GPS</span>
+                    </div>
+                    <div class="flex items-center gap-1.5" title="Gyroscope / Boussole">
+                        <span id="dot-ori" class="w-2 h-2 rounded-full bg-slate-500"></span>
+                        <span class="text-slate-300">Gyro</span>
+                    </div>
+                </div>
+
+                <!-- Bouton Activation Capteurs Mobile (iOS/Android) -->
+                <button id="btn-sensors" class="glass-panel hover:bg-sky-500/20 active:scale-95 transition rounded-2xl px-3.5 py-2.5 text-xs font-semibold text-sky-300 border-sky-400/40 flex items-center gap-1.5 cursor-pointer">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
+                    <span>Capteurs AR</span>
+                </button>
+
+                <!-- Bouton Liste des POI -->
+                <button id="btn-toggle-poi" class="glass-panel hover:bg-slate-800/90 active:scale-95 transition rounded-2xl px-3.5 py-2.5 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer">
+                    <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                    <span>Cibles (<span id="poi-count">0</span>)</span>
+                </button>
+
+                <!-- Bouton Panneau Simulation / Debug -->
+                <button id="btn-toggle-sim" class="glass-panel hover:bg-slate-800/90 active:scale-95 transition rounded-2xl p-2.5 text-slate-300 hover:text-white cursor-pointer" title="Mode Simulation & Outils TD">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                </button>
+            </div>
+        </div>
+
+        <!-- Zone Centrale : Panneaux latéraux escamotables -->
+        <div class="relative flex-1 flex items-center justify-between my-2 pointer-events-none">
+            
+            <!-- Panneau Simulation Desktop (Gauche) -->
+            <div id="panel-sim" class="glass-panel rounded-2xl p-4 w-72 sm:w-80 pointer-events-auto transition-all duration-300">
+                <div class="flex items-center justify-between mb-3">
+                    <h2 class="text-xs font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
+                        Simulation Capteurs (PC)
+                    </h2>
+                    <button id="close-sim" class="text-slate-400 hover:text-white text-xs cursor-pointer">✕</button>
+                </div>
+
+                <!-- Contrôle manuel du Cap -->
+                <div class="mb-3">
+                    <div class="flex justify-between text-xs mb-1">
+                        <span class="text-slate-300">Rotation Cap (Azimut)</span>
+                        <span id="sim-heading-val" class="mono text-sky-400 font-semibold">0°</span>
+                    </div>
+                    <input id="sim-heading-slider" type="range" min="0" max="359" value="0" class="w-full">
+                    <p class="text-[10px] text-slate-400 mt-1">Astuce : Glissez horizontalement sur l'écran 3D pour tourner la caméra.</p>
+                </div>
+
+                <!-- Contrôle de l'inclinaison (Pitch) -->
+                <div class="mb-3">
+                    <div class="flex justify-between text-xs mb-1">
+                        <span class="text-slate-300">Inclinaison Caméra (Pitch)</span>
+                        <span id="sim-pitch-val" class="mono text-sky-400 font-semibold">0°</span>
+                    </div>
+                    <input id="sim-pitch-slider" type="range" min="-45" max="45" value="0" class="w-full">
+                </div>
+
+                <!-- Simulation Déplacement GPS -->
+                <div class="border-t border-slate-700/70 pt-3 mt-2">
+                    <span class="text-[11px] font-semibold text-slate-300 block mb-2">Déplacement GPS simulé (±20m)</span>
+                    <div class="grid grid-cols-3 gap-1.5 text-center text-xs">
+                        <div></div>
+                        <button onclick="window.moveSimulatedGPS(20, 0)" class="bg-slate-800 hover:bg-sky-600/40 border border-slate-600/50 rounded-lg py-1.5 font-semibold cursor-pointer">↑ N</button>
+                        <div></div>
+                        <button onclick="window.moveSimulatedGPS(0, -20)" class="bg-slate-800 hover:bg-sky-600/40 border border-slate-600/50 rounded-lg py-1.5 font-semibold cursor-pointer">← O</button>
+                        <button onclick="window.resetSimulatedGPS()" class="bg-slate-800 hover:bg-amber-600/40 border border-slate-600/50 rounded-lg py-1.5 text-[10px] text-amber-300 cursor-pointer">Reset</button>
+                        <button onclick="window.moveSimulatedGPS(0, 20)" class="bg-slate-800 hover:bg-sky-600/40 border border-slate-600/50 rounded-lg py-1.5 font-semibold cursor-pointer">E →</button>
+                        <div></div>
+                        <button onclick="window.moveSimulatedGPS(-20, 0)" class="bg-slate-800 hover:bg-sky-600/40 border border-slate-600/50 rounded-lg py-1.5 font-semibold cursor-pointer">↓ S</button>
+                        <div></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Panneau Points d'Intérêt (Droite) -->
+            <div id="panel-poi" class="glass-panel rounded-2xl p-4 w-72 sm:w-80 max-h-[60vh] flex flex-col pointer-events-auto hidden ml-auto">
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-xs font-bold uppercase tracking-wider text-emerald-400">Points d'Intérêt (POI)</h2>
+                    <button id="close-poi" class="text-slate-400 hover:text-white text-xs cursor-pointer">✕</button>
+                </div>
+
+                <!-- Liste dynamique des POI -->
+                <div id="poi-list" class="flex-1 overflow-y-auto space-y-2 pr-1 my-1">
+                    <!-- Injecté par JS -->
+                </div>
+
+                <!-- Formulaire d'ajout rapide de POI -->
+                <div class="border-t border-slate-700/70 pt-3 mt-2">
+                    <span class="text-[11px] font-semibold text-slate-300 block mb-1.5">Ajouter une balise autour de moi</span>
+                    <div class="flex flex-col gap-1.5">
+                        <input id="new-poi-name" type="text" placeholder="Nom (ex: Amphithéâtre)" class="w-full bg-slate-900/80 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-sky-400">
+                        <div class="grid grid-cols-2 gap-1.5">
+                            <input id="new-poi-dist" type="number" placeholder="Distance (m)" value="80" min="5" max="10000" class="w-full bg-slate-900/80 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-sky-400">
+                            <input id="new-poi-bearing" type="number" placeholder="Cap (0-359°)" value="45" min="0" max="359" class="w-full bg-slate-900/80 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-sky-400">
+                        </div>
+                        <button id="btn-add-poi" class="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs py-2 rounded-lg transition cursor-pointer mt-0.5">
+                            + Placer la balise 3D
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Barre inférieure : Carte de guidage vers la cible active (au-dessus de la boussole 3D) -->
+        <div class="flex flex-col items-center justify-end pointer-events-none">
+            <!-- Espace réservé pour la Boussole 3D rendue dans le canvas Three.js -->
+            <div class="h-32 sm:h-36 w-full"></div>
+
+            <!-- Carte d'information de la cible sélectionnée -->
+            <div id="target-card" class="glass-panel rounded-2xl px-4 py-2.5 pointer-events-auto flex items-center gap-4 max-w-md w-full justify-between border-sky-500/30">
+                <div class="flex items-center gap-3 overflow-hidden">
+                    <div id="target-color-dot" class="w-3.5 h-3.5 rounded-full bg-emerald-400 shrink-0 shadow-[0_0_10px_#34d399]"></div>
+                    <div class="truncate">
+                        <div class="text-[10px] uppercase tracking-wider text-slate-400">Cible verrouillée</div>
+                        <div id="target-name" class="text-sm font-bold text-white truncate">Aucune cible</div>
+                    </div>
+                </div>
+                <div class="flex items-center gap-4 shrink-0 text-right">
+                    <div>
+                        <div class="text-[10px] text-slate-400">Distance</div>
+                        <div id="target-distance" class="text-sm font-bold mono text-sky-400">-- m</div>
+                    </div>
+                    <div>
+                        <div class="text-[10px] text-slate-400">Relèvement</div>
+                        <div id="target-bearing" class="text-sm font-bold mono text-amber-400">--°</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast / Notification non bloquante -->
+    <div id="toast-msg" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 glass-panel border-sky-400/50 text-white text-xs font-medium px-4 py-2.5 rounded-full shadow-xl opacity-0 pointer-events-none transition-opacity duration-300">
+        Message système
+    </div>
+
+    <!-- Script Principal Three.js & Logique AR Géolocalisée -->
+    <script type="module">
+        import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+        // ============================================================================
+        // 1. ÉTAT GLOBAL DE L'APPLICATION
+        // ============================================================================
+        const state = {
+            // Position par défaut (Campus SophiaTech / Biot, France - contexte du TD)
+            userLat: 43.6156,
+            userLon: 7.0719,
+            defaultLat: 43.6156,
+            defaultLon: 7.0719,
+            gpsAccuracy: null,
+            hasRealGPS: false,
+
+            // Orientation (en degrés)
+            heading: 0,         // 0 = Nord, 90 = Est, 180 = Sud, 270 = Ouest
+            targetHeading: 0,   // Pour le lissage (lerp) fluide de la boussole
+            pitch: 0,           // Inclinaison haut/bas (-45 à +45°)
+            hasRealOrientation: false,
+
+            // Caméra vidéo AR
+            hasCamera: false,
+
+            // Liste des Points d'Intérêt (POI)
+            pois: [],
+            selectedPoiId: null
+        };
+
+        // ============================================================================
+        // 2. OUTILS MATHÉMATIQUES GÉODÉSIQUES (HAVERSINE & BEARING)
+        // ============================================================================
+        const R_EARTH = 6371000; // Rayon de la Terre en mètres
+
+        function toRad(deg) {
+            return (deg * Math.PI) / 180;
+        }
+
+        function toDeg(rad) {
+            return (rad * 180) / Math.PI;
+        }
+
+        /**
+         * Calcule la distance en mètres entre deux points GPS (Formule de Haversine)
+         */
+        function calculateHaversineDistance(lat1, lon1, lat2, lon2) {
+            const dLat = toRad(lat2 - lat1);
+            const dLon = toRad(lon2 - lon1);
+            const a =
+                Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+                Math.sin(dLon / 2) * Math.sin(dLon / 2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+            return R_EARTH * c;
+        }
+
+        /**
+         * Calcule l'azimut / relèvement (Bearing) en degrés [0, 360[ depuis le point 1 vers le point 2
+         * 0° = Nord, 90° = Est, 180° = Sud, 270° = Ouest
+         */
+        function calculateBearing(lat1, lon1, lat2, lon2) {
+            const phi1 = toRad(lat1);
+            const phi2 = toRad(lat2);
+            const dLambda = toRad(lon2 - lon1);
+
+            const y = Math.sin(dLambda) * Math.cos(phi2);
+            const x = Math.cos(phi1) * Math.sin(phi2) -
+                      Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLambda);
+            const theta = Math.atan2(y, x);
+            return (toDeg(theta) + 360) % 360;
+        }
+
+        /**
+         * Génère une coordonnée GPS cible à partir d'un point de départ, d'une distance (m) et d'un cap (degrés)
+         */
+        function computeDestinationPoint(lat, lon, distanceMeters, bearingDeg) {
+            const delta = distanceMeters / R_EARTH;
+            const theta = toRad(bearingDeg);
+            const phi1 = toRad(lat);
+            const lambda1 = toRad(lon);
+
+            const phi2 = Math.asin(
+                Math.sin(phi1) * Math.cos(delta) +
+                Math.cos(phi1) * Math.sin(delta) * Math.cos(theta)
+            );
+            const lambda2 = lambda1 + Math.atan2(
+                Math.sin(theta) * Math.sin(delta) * Math.cos(phi1),
+                Math.cos(delta) - Math.sin(phi1) * Math.sin(phi2)
+            );
+
+            return {
+                lat: toDeg(phi2),
+                lon: ((toDeg(lambda2) + 540) % 360) - 180
+            };
+        }
+
+        /**
+         * Retourne le point cardinal français correspondant à un angle
+         */
+        function getCardinalDirection(deg) {
+            const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
+            const idx = Math.round(((deg % 360) / 45)) % 8;
+            return dirs[idx];
+        }
+
+        function formatDistance(meters) {
+            if (meters < 1000) {
+                return `${Math.round(meters)} m`;
+            }
+            return `${(meters / 1000).toFixed(2)} km`;
+        }
+
+        function showToast(text) {
+            const toast = document.getElementById('toast-msg');
+            toast.textContent = text;
+            toast.classList.remove('opacity-0');
+            clearTimeout(window._toastTimer);
+            window._toastTimer = setTimeout(() => {
+                toast.classList.add('opacity-0');
+            }, 3200);
+        }
+
+        // ============================================================================
+        // 3. INITIALISATION DE LA SCÈNE THREE.JS (MONDE AR + HUD BOUSSOLE 3D)
+        // ============================================================================
+        const canvas = document.getElementById('ar-canvas');
+        const renderer = new THREE.WebGLRenderer({
+            canvas,
+            alpha: true,
+            antialias: true,
+            powerPreference: 'high-performance'
+        });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.autoClear = false; // Permet de superposer la caméra HUD de la boussole 3D
+
+        // --- Scène 1 : Monde Géolocalisé AR ---
+        const worldScene = new THREE.Scene();
+        const worldCamera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 2000);
+        worldCamera.position.set(0, 1.6, 0); // Hauteur des yeux (1.60m)
+        worldCamera.rotation.order = 'YXZ'; // Essentiel : Yaw (cap) d'abord, puis Pitch (inclinaison)
+
+        // Lumières du monde AR
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.75);
+        worldScene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0x38bdf8, 1.4);
+        dirLight.position.set(15, 30, 15);
+        worldScene.add(dirLight);
+
+        // --- Environnement Fallback (affiché si pas de caméra vidéo) ---
+        const fallbackGroup = new THREE.Group();
+        worldScene.add(fallbackGroup);
+
+        // Grille radar au sol
+        const gridHelper = new THREE.GridHelper(300, 60, 0x0ea5e9, 0x1e293b);
+        gridHelper.position.y = 0;
+        fallbackGroup.add(gridHelper);
+
+        // Cercles concentriques radar au sol (50m, 100m, 150m)
+        [25, 50, 100, 150].forEach(radius => {
+            const ringGeo = new THREE.RingGeometry(radius - 0.15, radius + 0.15, 64);
+            const ringMat = new THREE.MeshBasicMaterial({
+                color: 0x38bdf8,
+                side: THREE.DoubleSide,
+                transparent: true,
+                opacity: 0.25
+            });
+            const ring = new THREE.Mesh(ringGeo, ringMat);
+            ring.rotation.x = -Math.PI / 2;
+            ring.position.y = 0.02;
+            fallbackGroup.add(ring);
+        });
+
+        // Dôme étoilé / points de repère spatiaux
+        const starsGeo = new THREE.BufferGeometry();
+        const starCount = 600;
+        const starPositions = new Float32Array(starCount * 3);
+        for (let i = 0; i < starCount; i++) {
+            const r = 400 + Math.random() * 200;
+            const theta = Math.random() * Math.PI * 2;
+            const phi = Math.random() * Math.PI * 0.48; // Uniquement au-dessus de l'horizon
+            starPositions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+            starPositions[i * 3 + 1] = r * Math.cos(phi);
+            starPositions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+        }
+        starsGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+        const starsMat = new THREE.PointsMaterial({ color: 0x94a3b8, size: 1.8 });
+        fallbackGroup.add(new THREE.Points(starsGeo, starsMat));
+
+        // Repères cardinaux 3D sur l'horizon (Nord en rouge, E/S/O en cyan)
+        function createHorizonCardinalMarker(label, angleDeg, color) {
+            const rad = toRad(angleDeg);
+            const dist = 140;
+            const x = Math.sin(rad) * dist;
+            const z = -Math.cos(rad) * dist;
+
+            const canvasTex = document.createElement('canvas');
+            canvasTex.width = 128;
+            canvasTex.height = 128;
+            const ctx = canvasTex.getContext('2d');
+            ctx.fillStyle = color;
+            ctx.font = 'bold 72px Inter, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(label, 64, 64);
+
+            const tex = new THREE.CanvasTexture(canvasTex);
+            const spriteMat = new THREE.SpriteMaterial({ map: tex, transparent: true, opacity: 0.85 });
+            const sprite = new THREE.Sprite(spriteMat);
+            sprite.position.set(x, 12, z);
+            sprite.scale.set(16, 16, 1);
+            worldScene.add(sprite);
+        }
+        createHorizonCardinalMarker('N', 0, '#ef4444');
+        createHorizonCardinalMarker('E', 90, '#38bdf8');
+        createHorizonCardinalMarker('S', 180, '#38bdf8');
+        createHorizonCardinalMarker('O', 270, '#38bdf8');
+
+        // Conteneur des objets 3D POI géolocalisés
+        const poiGroup = new THREE.Group();
+        worldScene.add(poiGroup);
+
+        // ============================================================================
+        // 4. BOUSSOLE 3D INTELLIGENTE (SCÈNE HUD 3D SUPERPOSÉE EN BAS DE L'ÉCRAN)
+        // ============================================================================
+        const compassScene = new THREE.Scene();
+        const compassCamera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 50);
+        compassCamera.position.set(0, 4.2, 5.2);
+        compassCamera.lookAt(0, -0.65, 0);
+
+        const compassAmbient = new THREE.AmbientLight(0xffffff, 0.9);
+        compassScene.add(compassAmbient);
+        const compassDirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+        compassDirLight.position.set(3, 8, 5);
+        compassScene.add(compassDirLight);
+
+        // Groupe racine de la boussole 3D positionné dans le bas de la vue
+        const compassRoot = new THREE.Group();
+        compassRoot.position.set(0, -1.25, 0);
+        compassScene.add(compassRoot);
+
+        // 1) Cadran / Boîtier externe fixe
+        const bezelGeo = new THREE.TorusGeometry(1.45, 0.08, 24, 64);
+        const bezelMat = new THREE.MeshStandardMaterial({
+            color: 0x1e293b,
+            metalness: 0.8,
+            roughness: 0.25
+        });
+        const bezelMesh = new THREE.Mesh(bezelGeo, bezelMat);
+        bezelMesh.rotation.x = Math.PI / 2;
+        compassRoot.add(bezelMesh);
+
+        // Index fixe "Cap actuel" tout en haut de la boussole (triangle cyan fixe)
+        const lubberGeo = new THREE.ConeGeometry(0.11, 0.24, 4);
+        const lubberMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+        const lubberMesh = new THREE.Mesh(lubberGeo, lubberMat);
+        lubberMesh.position.set(0, 0.12, -1.52);
+        lubberMesh.rotation.x = Math.PI / 2;
+        compassRoot.add(lubberMesh);
+
+        // 2) Rose des vents rotative (pivote selon le cap de l'utilisateur)
+        const compassDialGroup = new THREE.Group();
+        compassRoot.add(compassDialGroup);
+
+        // Texture générée procéduralement pour le cadran gradué N/E/S/O
+        function createCompassDialTexture() {
+            const size = 512;
+            const c = document.createElement('canvas');
+            c.width = size;
+            c.height = size;
+            const ctx = c.getContext('2d');
+            const cx = size / 2;
+            const cy = size / 2;
+
+            // Fond translucide sombre
+            ctx.beginPath();
+            ctx.arc(cx, cy, size * 0.48, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+            ctx.fill();
+
+            // Graduations tous les 15 degrés
+            for (let deg = 0; deg < 360; deg += 15) {
+                const rad = toRad(deg - 90);
+                const isMajor = deg % 90 === 0;
+                const isMedium = deg % 45 === 0;
+                const rOuter = size * 0.46;
+                const rInner = isMajor ? size * 0.37 : (isMedium ? size * 0.40 : size * 0.425);
+
+                ctx.beginPath();
+                ctx.moveTo(cx + Math.cos(rad) * rInner, cy + Math.sin(rad) * rInner);
+                ctx.lineTo(cx + Math.cos(rad) * rOuter, cy + Math.sin(rad) * rOuter);
+                ctx.strokeStyle = deg === 0 ? '#ef4444' : (isMajor ? '#38bdf8' : 'rgba(148, 163, 184, 0.6)');
+                ctx.lineWidth = isMajor ? 5 : 2.5;
+                ctx.stroke();
+            }
+
+            // Lettres cardinales
+            ctx.font = 'bold 42px Inter, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            const labels = [
+                { txt: 'N', deg: 0, color: '#ef4444' },
+                { txt: 'E', deg: 90, color: '#f8fafc' },
+                { txt: 'S', deg: 180, color: '#f8fafc' },
+                { txt: 'O', deg: 270, color: '#f8fafc' }
+            ];
+            labels.forEach(item => {
+                const rad = toRad(item.deg - 90);
+                const rText = size * 0.28;
+                ctx.fillStyle = item.color;
+                ctx.fillText(item.txt, cx + Math.cos(rad) * rText, cy + Math.sin(rad) * rText);
+            });
+
+            return new THREE.CanvasTexture(c);
+        }
+
+        const dialDiscGeo = new THREE.CylinderGeometry(1.38, 1.38, 0.05, 64);
+        const dialDiscMat = new THREE.MeshStandardMaterial({
+            map: createCompassDialTexture(),
+            transparent: true,
+            roughness: 0.4,
+            metalness: 0.2
+        });
+        const dialDisc = new THREE.Mesh(dialDiscGeo, dialDiscMat);
+        compassDialGroup.add(dialDisc);
+
+        // Aiguille magnétique 3D (Nord rouge, Sud blanche) solidaire du cadran
+        const needleNorthGeo = new THREE.ConeGeometry(0.14, 0.65, 4);
+        const needleNorthMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x7f1d1d, metalness: 0.4 });
+        const needleNorth = new THREE.Mesh(needleNorthGeo, needleNorthMat);
+        needleNorth.rotation.x = -Math.PI / 2;
+        needleNorth.position.set(0, 0.08, -0.35);
+        compassDialGroup.add(needleNorth);
+
+        const needleSouthGeo = new THREE.ConeGeometry(0.14, 0.65, 4);
+        const needleSouthMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.4 });
+        const needleSouth = new THREE.Mesh(needleSouthGeo, needleSouthMat);
+        needleSouth.rotation.x = Math.PI / 2;
+        needleSouth.position.set(0, 0.08, 0.35);
+        compassDialGroup.add(needleSouth);
+
+        // Pivot central métallique
+        const pivotGeo = new THREE.SphereGeometry(0.12, 16, 16);
+        const pivotMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.9, roughness: 0.2 });
+        compassRoot.add(new THREE.Mesh(pivotGeo, pivotMat));
+
+        // 3) Flèche de guidage intelligente (pointe vers le POI sélectionné !)
+        const targetGuideGroup = new THREE.Group();
+        compassRoot.add(targetGuideGroup);
+
+        const guideArrowGeo = new THREE.ConeGeometry(0.16, 0.34, 3);
+        const guideArrowMat = new THREE.MeshStandardMaterial({
+            color: 0x10b981,
+            emissive: 0x059669,
+            emissiveIntensity: 0.6
+        });
+        const guideArrow = new THREE.Mesh(guideArrowGeo, guideArrowMat);
+        guideArrow.rotation.x = -Math.PI / 2;
+        guideArrow.position.set(0, 0.18, -1.25);
+        targetGuideGroup.add(guideArrow);
+
+        // ============================================================================
+        // 5. GESTION DES POINTS D'INTÉRÊT (POI) & OBJETS 3D GÉOLOCALISÉS
+        // ============================================================================
+        const labelsContainer = document.getElementById('labels-container');
+        const raycaster = new THREE.Raycaster();
+        const pointerNDC = new THREE.Vector2();
+
+        const POI_COLORS = [
+            { hex: '#10b981', int: 0x10b981 }, // Émeraude
+            { hex: '#38bdf8', int: 0x38bdf8 }, // Cyan
+            { hex: '#f59e0b', int: 0xf59e0b }, // Ambre
+            { hex: '#a855f7', int: 0xa855f7 }, // Violet
+            { hex: '#f43f5e', int: 0xf43f5e }  // Rose
+        ];
+
+        /**
+         * Génère les POI de démonstration autour de la position actuelle
+         */
+        function initDefaultPOIs(lat, lon) {
+            // Nettoyage si réinitialisation
+            state.pois.forEach(p => {
+                if (p.meshGroup) poiGroup.remove(p.meshGroup);
+                if (p.labelEl) p.labelEl.remove();
+            });
+            state.pois = [];
+
+            const presets = [
+                { name: 'Salle TD Multimédia', dist: 45, bearing: 15, colorIdx: 0 },
+                { name: 'Bibliothèque / Learning Centre', dist: 110, bearing: 95, colorIdx: 1 },
+                { name: 'Cafétéria Campus', dist: 85, bearing: 215, colorIdx: 2 },
+                { name: 'Belvédère Nord-Ouest', dist: 180, bearing: 310, colorIdx: 3 }
+            ];
+
+            presets.forEach((item, index) => {
+                const coords = computeDestinationPoint(lat, lon, item.dist, item.bearing);
+                addPOI(item.name, coords.lat, coords.lon, POI_COLORS[item.colorIdx % POI_COLORS.length], index === 0);
+            });
+        }
+
+        /**
+         * Crée un POI complet (données + balise 3D animée + étiquette HTML projetée)
+         */
+        function addPOI(name, lat, lon, colorObj, selectImmediately = false) {
+            const id = 'poi_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+
+            // Groupe 3D pour cette balise
+            const group = new THREE.Group();
+
+            // Cristal / Losange flottant principal
+            const crystalGeo = new THREE.OctahedronGeometry(1.6, 0);
+            const crystalMat = new THREE.MeshStandardMaterial({
+                color: colorObj.int,
+                emissive: colorObj.int,
+                emissiveIntensity: 0.45,
+                metalness: 0.3,
+                roughness: 0.2
+            });
+            const crystalMesh = new THREE.Mesh(crystalGeo, crystalMat);
+            crystalMesh.position.y = 3.2;
+            crystalMesh.userData = { poiId: id };
+            group.add(crystalMesh);
+
+            // Anneau orbital autour du cristal
+            const orbitGeo = new THREE.TorusGeometry(2.3, 0.08, 12, 32);
+            const orbitMat = new THREE.MeshBasicMaterial({ color: colorObj.int, transparent: true, opacity: 0.7 });
+            const orbitMesh = new THREE.Mesh(orbitGeo, orbitMat);
+            orbitMesh.position.y = 3.2;
+            orbitMesh.rotation.x = Math.PI / 3;
+            group.add(orbitMesh);
+
+            // Pilier lumineux vertical vers le sol
+            const beamGeo = new THREE.CylinderGeometry(0.12, 0.4, 3.0, 16);
+            const beamMat = new THREE.MeshBasicMaterial({
+                color: colorObj.int,
+                transparent: true,
+                opacity: 0.35
+            });
+            const beamMesh = new THREE.Mesh(beamGeo, beamMat);
+            beamMesh.position.y = 1.5;
+            group.add(beamMesh);
+
+            // Onde radar au sol
+            const pulseGeo = new THREE.RingGeometry(1.2, 1.5, 32);
+            const pulseMat = new THREE.MeshBasicMaterial({
+                color: colorObj.int,
+                side: THREE.DoubleSide,
+                transparent: true,
+                opacity: 0.6
+            });
+            const pulseMesh = new THREE.Mesh(pulseGeo, pulseMat);
+            pulseMesh.rotation.x = -Math.PI / 2;
+            pulseMesh.position.y = 0.05;
+            group.add(pulseMesh);
+
+            poiGroup.add(group);
+
+            // Étiquette HTML 2D projetée
+            const labelEl = document.createElement('div');
+            labelEl.className = 'poi-label glass-panel rounded-xl px-3 py-1.5 border border-slate-600/60 flex flex-col items-center shadow-lg';
+            labelEl.innerHTML = `
+                <div class="flex items-center gap-1.5">
+                    <span class="w-2 h-2 rounded-full" style="background:${colorObj.hex}"></span>
+                    <span class="text-xs font-bold text-white whitespace-nowrap">${name}</span>
+                </div>
+                <span class="poi-dist-badge text-[10px] mono text-sky-300 mt-0.5">-- m</span>
+            `;
+            labelEl.addEventListener('click', (e) => {
+                e.stopPropagation();
+                selectPOI(id);
+            });
+            labelsContainer.appendChild(labelEl);
+
+            const poi = {
+                id,
+                name,
+                lat,
+                lon,
+                color: colorObj,
+                meshGroup: group,
+                crystalMesh,
+                orbitMesh,
+                pulseMesh,
+                labelEl,
+                distance: 0,
+                bearing: 0
+            };
+
+            state.pois.push(poi);
+            updatePOIPositions3D();
+
+            if (selectImmediately || state.pois.length === 1) {
+                selectPOI(id);
+            }
+            renderPOIListUI();
+            return poi;
+        }
+
+        function selectPOI(id) {
+            state.selectedPoiId = id;
+            const poi = state.pois.find(p => p.id === id);
+            if (!poi) return;
+
+            // Mise à jour de la couleur de la flèche de guidage 3D
+            guideArrowMat.color.setHex(poi.color.int);
+            guideArrowMat.emissive.setHex(poi.color.int);
+
+            // Mise à jour visuelle des étiquettes
+            state.pois.forEach(p => {
+                if (p.id === id) {
+                    p.labelEl.style.borderColor = p.color.hex;
+                    p.labelEl.style.boxShadow = `0 0 15px ${p.color.hex}55`;
+                } else {
+                    p.labelEl.style.borderColor = 'rgba(148, 163, 184, 0.3)';
+                    p.labelEl.style.boxShadow = '';
+                }
+            });
+
+            updateTargetHUD();
+            renderPOIListUI();
+            showToast(`Cible verrouillée : ${poi.name}`);
+        }
+
+        /**
+         * Convertit les coordonnées GPS de tous les POI en coordonnées 3D locales (X, Z)
+         * Dans Three.js : -Z est le Nord (0°), +X est l'Est (90°), +Z est le Sud (180°), -X est l'Ouest (270°)
+         */
+        function updatePOIPositions3D() {
+            state.pois.forEach(poi => {
+                const dist = calculateHaversineDistance(state.userLat, state.userLon, poi.lat, poi.lon);
+                const bearing = calculateBearing(state.userLat, state.userLon, poi.lat, poi.lon);
+
+                poi.distance = dist;
+                poi.bearing = bearing;
+
+                // On borne la distance visuelle dans la scène 3D entre 12m et 120m pour garder une excellente lisibilité
+                // tout en conservant l'azimut exact et la distance réelle affichée !
+                const visualDist = Math.min(Math.max(dist, 12), 120);
+                const rad = toRad(bearing);
+
+                const x = Math.sin(rad) * visualDist;
+                const z = -Math.cos(rad) * visualDist;
+
+                poi.meshGroup.position.set(x, 0, z);
+
+                // Mise à l'échelle légère selon l'éloignement pour que les balises lointaines restent visibles
+                const scaleFactor = Math.max(0.8, Math.min(1.8, visualDist / 45));
+                poi.meshGroup.scale.setScalar(scaleFactor);
+
+                // Mise à jour du texte de distance dans l'étiquette
+                const distSpan = poi.labelEl.querySelector('.poi-dist-badge');
+                if (distSpan) {
+                    distSpan.textContent = `${formatDistance(dist)} • ${Math.round(bearing)}°`;
+                }
+            });
+
+            updateTargetHUD();
+            renderPOIListUI();
+        }
+
+        function updateTargetHUD() {
+            const target = state.pois.find(p => p.id === state.selectedPoiId);
+            const nameEl = document.getElementById('target-name');
+            const distEl = document.getElementById('target-distance');
+            const bearEl = document.getElementById('target-bearing');
+            const dotEl = document.getElementById('target-color-dot');
+
+            if (!target) {
+                nameEl.textContent = 'Aucune cible sélectionnée';
+                distEl.textContent = '-- m';
+                bearEl.textContent = '--°';
+                return;
+            }
+
+            nameEl.textContent = target.name;
+            distEl.textContent = formatDistance(target.distance);
+            bearEl.textContent = `${Math.round(target.bearing)}° ${getCardinalDirection(target.bearing)}`;
+            dotEl.style.backgroundColor = target.color.hex;
+            dotEl.style.boxShadow = `0 0 10px ${target.color.hex}`;
+        }
+
+        function renderPOIListUI() {
+            const listEl = document.getElementById('poi-list');
+            document.getElementById('poi-count').textContent = state.pois.length;
+            listEl.innerHTML = '';
+
+            // Tri par distance croissante
+            const sorted = [...state.pois].sort((a, b) => a.distance - b.distance);
+
+            sorted.forEach(poi => {
+                const isSelected = poi.id === state.selectedPoiId;
+                const item = document.createElement('div');
+                item.className = `p-2.5 rounded-xl border transition cursor-pointer flex items-center justify-between ${
+                    isSelected
+                        ? 'bg-sky-500/20 border-sky-400/70'
+                        : 'bg-slate-900/60 border-slate-700/60 hover:bg-slate-800/80'
+                }`;
+                item.innerHTML = `
+                    <div class="flex items-center gap-2.5 overflow-hidden">
+                        <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${poi.color.hex}"></span>
+                        <div class="truncate">
+                            <div class="text-xs font-semibold text-white truncate">${poi.name}</div>
+                            <div class="text-[10px] text-slate-400 mono">Cap ${Math.round(poi.bearing)}° (${getCardinalDirection(poi.bearing)})</div>
+                        </div>
+                    </div>
+                    <span class="text-xs font-bold mono text-sky-300 shrink-0 ml-2">${formatDistance(poi.distance)}</span>
+                `;
+                item.addEventListener('click', () => selectPOI(poi.id));
+                listEl.appendChild(item);
+            });
+        }
+
+        // ============================================================================
+        // 6. CAPTEURS PHYSIQUES : CAMÉRA AR, GPS & ORIENTATION (GYROSCOPE/BOUSSOLE)
+        // ============================================================================
+        async function startCameraAR() {
+            const videoEl = document.getElementById('camera-feed');
+            const dotCam = document.getElementById('dot-cam');
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                dotCam.className = 'w-2 h-2 rounded-full bg-amber-400';
+                return false;
+            }
+
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: {
+                        facingMode: { ideal: 'environment' },
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 }
+                    },
+                    audio: false
+                });
+                videoEl.srcObject = stream;
+                videoEl.style.display = 'block';
+                fallbackGroup.visible = false; // Masque la grille 3D pour laisser voir la caméra réelle
+                state.hasCamera = true;
+                dotCam.className = 'w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]';
+                return true;
+            } catch (err) {
+                console.warn('Caméra non disponible, bascule sur l’environnement 3D radar :', err);
+                videoEl.style.display = 'none';
+                fallbackGroup.visible = true;
+                state.hasCamera = false;
+                dotCam.className = 'w-2 h-2 rounded-full bg-amber-400';
+                return false;
+            }
+        }
+
+        function startGeolocation() {
+            const dotGps = document.getElementById('dot-gps');
+            if (!('geolocation' in navigator)) {
+                dotGps.className = 'w-2 h-2 rounded-full bg-red-500';
+                return;
+            }
+
+            navigator.geolocation.watchPosition(
+                (pos) => {
+                    const firstFix = !state.hasRealGPS;
+                    state.hasRealGPS = true;
+                    state.userLat = pos.coords.latitude;
+                    state.userLon = pos.coords.longitude;
+                    state.defaultLat = pos.coords.latitude;
+                    state.defaultLon = pos.coords.longitude;
+                    state.gpsAccuracy = pos.coords.accuracy;
+
+                    dotGps.className = 'w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]';
+                    updateCoordsDisplay();
+                    updateSensorBadge();
+
+                    // Au premier fix GPS réel, on génère les POI autour de la vraie position de l'utilisateur
+                    if (firstFix) {
+                        initDefaultPOIs(state.userLat, state.userLon);
+                        showToast('Position GPS réelle acquise !');
+                    } else {
+                        updatePOIPositions3D();
+                    }
+                },
+                (err) => {
+                    console.warn('GPS indisponible ou refusé, utilisation des coordonnées simulées :', err.message);
+                    dotGps.className = 'w-2 h-2 rounded-full bg-amber-400';
+                    updateCoordsDisplay();
+                },
+                {
+                    enableHighAccuracy: true,
+                    maximumAge: 2000,
+                    timeout: 10000
+                }
+            );
+        }
+
+        function handleDeviceOrientation(event) {
+            let compassHeading = null;
+
+            // iOS Safari fournit webkitCompassHeading (0 = Nord, sens horaire)
+            if (typeof event.webkitCompassHeading === 'number') {
+                compassHeading = event.webkitCompassHeading;
+            } else if (event.alpha !== null) {
+                // Android / Standard W3C : alpha est anti-horaire, on convertit en cap horaire
+                compassHeading = (360 - event.alpha) % 360;
+            }
+
+            if (compassHeading !== null && !isNaN(compassHeading)) {
+                state.hasRealOrientation = true;
+                state.targetHeading = compassHeading;
+
+                // Gestion basique de l'inclinaison (beta) en mode portrait
+                if (typeof event.beta === 'number') {
+                    const clampedPitch = Math.max(-45, Math.min(45, event.beta - 75));
+                    state.pitch = clampedPitch;
+                }
+
+                document.getElementById('dot-ori').className = 'w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]';
+                updateSensorBadge();
+            }
+        }
+
+        async function requestOrientationSensors() {
+            // Spécifique iOS 13+ : nécessite un geste utilisateur explicite
+            if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+                try {
+                    const response = await DeviceOrientationEvent.requestPermission();
+                    if (response === 'granted') {
+                        window.addEventListener('deviceorientation', handleDeviceOrientation, true);
+                        showToast('Boussole iOS activée');
+                    } else {
+                        showToast('Permission boussole refusée');
+                    }
+                } catch (e) {
+                    console.error(e);
+                }
+            } else {
+                // Android / Chrome / Desktop
+                if ('ondeviceorientationabsolute' in window) {
+                    window.addEventListener('deviceorientationabsolute', handleDeviceOrientation, true);
+                } else {
+                    window.addEventListener('deviceorientation', handleDeviceOrientation, true);
+                }
+            }
+        }
+
+        function updateCoordsDisplay() {
+            const coordsEl = document.getElementById('hud-coords');
+            const accEl = document.getElementById('hud-accuracy');
+            coordsEl.textContent = `${state.userLat.toFixed(5)}°, ${state.userLon.toFixed(5)}°`;
+            accEl.textContent = state.gpsAccuracy
+                ? `Précision: ±${Math.round(state.gpsAccuracy)}m`
+                : 'Précision: Simulée';
+        }
+
+        function updateSensorBadge() {
+            const badge = document.getElementById('mode-badge');
+            if (state.hasCamera && (state.hasRealGPS || state.hasRealOrientation)) {
+                badge.textContent = 'AR LIVE ACTIF';
+                badge.className = 'px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+            } else if (state.hasRealGPS || state.hasRealOrientation) {
+                badge.textContent = 'CAPTEURS ACTIFS';
+                badge.className = 'px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-500/20 text-sky-300 border border-sky-500/40';
+            } else {
+                badge.textContent = 'SIMULATION PC';
+                badge.className = 'px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30';
+            }
+        }
+
+        // ============================================================================
+        // 7. INTERACTIONS UTILISATEUR & CONTRÔLES DE SIMULATION PC
+        // ============================================================================
+        const headingSlider = document.getElementById('sim-heading-slider');
+        const headingValText = document.getElementById('sim-heading-val');
+        const pitchSlider = document.getElementById('sim-pitch-slider');
+        const pitchValText = document.getElementById('sim-pitch-val');
+
+        function setSimulatedHeading(deg) {
+            const normalized = ((deg % 360) + 360) % 360;
+            state.targetHeading = normalized;
+            headingSlider.value = Math.round(normalized);
+            headingValText.textContent = `${Math.round(normalized)}°`;
+        }
+
+        headingSlider.addEventListener('input', (e) => {
+            setSimulatedHeading(parseFloat(e.target.value));
+        });
+
+        pitchSlider.addEventListener('input', (e) => {
+            state.pitch = parseFloat(e.target.value);
+            pitchValText.textContent = `${Math.round(state.pitch)}°`;
+        });
+
+        // Déplacement GPS simulé (North/South meters, East/West meters)
+        window.moveSimulatedGPS = function (northMeters, eastMeters) {
+            const dist = Math.hypot(northMeters, eastMeters);
+            const bearing = (toDeg(Math.atan2(eastMeters, northMeters)) + 360) % 360;
+            const next = computeDestinationPoint(state.userLat, state.userLon, dist, bearing);
+            state.userLat = next.lat;
+            state.userLon = next.lon;
+            updateCoordsDisplay();
+            updatePOIPositions3D();
+        };
+
+        window.resetSimulatedGPS = function () {
+            state.userLat = state.defaultLat;
+            state.userLon = state.defaultLon;
+            updateCoordsDisplay();
+            updatePOIPositions3D();
+            showToast('Position GPS réinitialisée');
+        };
+
+        // Glisser-déposer (Drag) sur le canvas 3D pour orienter la vue à la souris/doigt + Raycasting clic POI
+        let isDragging = false;
+        let dragStartX = 0;
+        let dragStartY = 0;
+        let pointerDownX = 0;
+        let pointerDownY = 0;
+
+        canvas.addEventListener('pointerdown', (e) => {
+            isDragging = true;
+            dragStartX = e.clientX;
+            dragStartY = e.clientY;
+            pointerDownX = e.clientX;
+            pointerDownY = e.clientY;
+        });
+
+        window.addEventListener('pointermove', (e) => {
+            if (!isDragging) return;
+            const dx = e.clientX - dragStartX;
+            const dy = e.clientY - dragStartY;
+            dragStartX = e.clientX;
+            dragStartY = e.clientY;
+
+            // Rotation horizontale (cap)
+            setSimulatedHeading(state.targetHeading - dx * 0.35);
+
+            // Inclinaison verticale (pitch)
+            state.pitch = Math.max(-45, Math.min(45, state.pitch + dy * 0.25));
+            pitchSlider.value = Math.round(state.pitch);
+            pitchValText.textContent = `${Math.round(state.pitch)}°`;
+        });
+
+        window.addEventListener('pointerup', (e) => {
+            if (!isDragging) return;
+            isDragging = false;
+
+            // Si c'était un clic court (pas un glissement), on teste le Raycaster sur les objets 3D
+            const moveDist = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
+            if (moveDist < 6) {
+                pointerNDC.x = (e.clientX / window.innerWidth) * 2 - 1;
+                pointerNDC.y = -(e.clientY / window.innerHeight) * 2 + 1;
+                raycaster.setFromCamera(pointerNDC, worldCamera);
+
+                const crystals = state.pois.map(p => p.crystalMesh);
+                const hits = raycaster.intersectObjects(crystals, false);
+                if (hits.length > 0) {
+                    const hitId = hits[0].object.userData.poiId;
+                    if (hitId) selectPOI(hitId);
+                }
+            }
+        });
+
+        // Boutons de l'interface HUD
+        document.getElementById('btn-sensors').addEventListener('click', async () => {
+            const camOk = await startCameraAR();
+            await requestOrientationSensors();
+            startGeolocation();
+            if (camOk) {
+                showToast('Mode AR Caméra + Capteurs activé !');
+            } else {
+                showToast('Capteurs activés (Caméra absente -> Mode Radar 3D)');
+            }
+        });
+
+        const panelPoi = document.getElementById('panel-poi');
+        const panelSim = document.getElementById('panel-sim');
+
+        document.getElementById('btn-toggle-poi').addEventListener('click', () => {
+            panelPoi.classList.toggle('hidden');
+        });
+        document.getElementById('close-poi').addEventListener('click', () => {
+            panelPoi.classList.add('hidden');
+        });
+
+        document.getElementById('btn-toggle-sim').addEventListener('click', () => {
+            panelSim.classList.toggle('hidden');
+        });
+        document.getElementById('close-sim').addEventListener('click', () => {
+            panelSim.classList.add('hidden');
+        });
+
+        // Ajout d'un POI personnalisé
+        document.getElementById('btn-add-poi').addEventListener('click', () => {
+            const nameInput = document.getElementById('new-poi-name');
+            const distInput = document.getElementById('new-poi-dist');
+            const bearingInput = document.getElementById('new-poi-bearing');
+
+            const name = nameInput.value.trim() || `Balise #${state.pois.length + 1}`;
+            const dist = Math.max(5, parseFloat(distInput.value) || 60);
+            const bearing = ((parseFloat(bearingInput.value) || 0) % 360 + 360) % 360;
+
+            const dest = computeDestinationPoint(state.userLat, state.userLon, dist, bearing);
+            const color = POI_COLORS[state.pois.length % POI_COLORS.length];
+
+            addPOI(name, dest.lat, dest.lon, color, true);
+            nameInput.value = '';
+        });
+
+        // ============================================================================
+        // 8. BOUCLE D'ANIMATION PRINCIPALE & PROJECTION 3D -> 2D
+        // ============================================================================
+        const clock = new THREE.Clock();
+        const projVector = new THREE.Vector3();
+
+        // Interpolation angulaire la plus courte (gère le passage 359° -> 0°)
+        function lerpAngle(a, b, t) {
+            const diff = ((b - a + 540) % 360) - 180;
+            return (a + diff * t + 360) % 360;
+        }
+
+        function updateProjectedLabels() {
+            const width = window.innerWidth;
+            const height = window.innerHeight;
+
+            state.pois.forEach(poi => {
+                // Position du sommet de la balise 3D
+                projVector.copy(poi.meshGroup.position);
+                projVector.y += 5.4 * poi.meshGroup.scale.y;
+
+                // Vérifier si l'objet est devant la caméra
+                const cameraDir = new THREE.Vector3();
+                worldCamera.getWorldDirection(cameraDir);
+                const toPoi = projVector.clone().sub(worldCamera.position).normalize();
+                const isInFront = cameraDir.dot(toPoi) > 0.15;
+
+                if (!isInFront) {
+                    poi.labelEl.style.display = 'none';
+                    return;
+                }
+
+                projVector.project(worldCamera);
+
+                const screenX = (projVector.x * 0.5 + 0.5) * width;
+                const screenY = (-projVector.y * 0.5 + 0.5) * height;
+
+                if (screenX < -100 || screenX > width + 100 || screenY < -100 || screenY > height + 100) {
+                    poi.labelEl.style.display = 'none';
+                } else {
+                    poi.labelEl.style.display = 'flex';
+                    poi.labelEl.style.left = `${screenX}px`;
+                    poi.labelEl.style.top = `${screenY}px`;
+                }
+            });
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const elapsed = clock.getElapsedTime();
+
+            // 1. Lissage fluide du cap magnétique
+            state.heading = lerpAngle(state.heading, state.targetHeading, 0.14);
+
+            // Mise à jour de l'affichage numérique du Cap
+            document.getElementById('hud-heading').textContent = `${state.heading.toFixed(1)}°`;
+            document.getElementById('hud-cardinal').textContent = getCardinalDirection(state.heading);
+
+            // 2. Orientation de la caméra du monde AR
+            // Dans Three.js, tourner à droite (cap croissant vers l'Est 90°) correspond à une rotation Y négative
+            worldCamera.rotation.y = -toRad(state.heading);
+            worldCamera.rotation.x = toRad(state.pitch);
+
+            // 3. Orientation de la Boussole 3D Intelligente
+            // Le cadran tourne dans le sens inverse du cap pour que le Nord pointe toujours vers le vrai Nord
+            compassDialGroup.rotation.y = toRad(state.heading);
+
+            // La flèche verte de guidage indique l'angle relatif entre notre cap et le relèvement du POI ciblé
+            const selectedPoi = state.pois.find(p => p.id === state.selectedPoiId);
+            if (selectedPoi) {
+                targetGuideGroup.visible = true;
+                const relativeAngle = selectedPoi.bearing - state.heading;
+                targetGuideGroup.rotation.y = -toRad(relativeAngle);
+                // Légère pulsation de la flèche de guidage
+                guideArrow.position.z = -1.25 - Math.sin(elapsed * 5) * 0.06;
+            } else {
+                targetGuideGroup.visible = false;
+            }
+
+            // 4. Animation des balises 3D géolocalisées
+            state.pois.forEach((poi, idx) => {
+                const isSelected = poi.id === state.selectedPoiId;
+                poi.crystalMesh.rotation.y = elapsed * (isSelected ? 2.2 : 1.0) + idx;
+                poi.crystalMesh.position.y = 3.2 + Math.sin(elapsed * 2.5 + idx) * 0.35;
+                poi.orbitMesh.rotation.z = elapsed * 1.5;
+
+                // Onde radar au sol
+                const pulseScale = 1 + ((elapsed * 0.8 + idx * 0.3) % 1) * 1.8;
+                poi.pulseMesh.scale.set(pulseScale, pulseScale, 1);
+                poi.pulseMesh.material.opacity = Math.max(0, 0.7 - (pulseScale - 1) * 0.4);
+            });
+
+            // 5. Mise à jour des étiquettes 2D projetées
+            updateProjectedLabels();
+
+            // 6. Double rendu Three.js : Monde AR puis Boussole HUD 3D par-dessus
+            renderer.clear();
+            renderer.render(worldScene, worldCamera);
+            renderer.clearDepth();
+            renderer.render(compassScene, compassCamera);
+        }
+
+        // ============================================================================
+        // 9. ADAPTATION REDIMENSIONNEMENT & DÉMARRAGE
+        // ============================================================================
+        window.addEventListener('resize', () => {
+            const w = window.innerWidth;
+            const h = window.innerHeight;
+            worldCamera.aspect = w / h;
+            worldCamera.updateProjectionMatrix();
+
+            compassCamera.aspect = w / h;
+            compassCamera.updateProjectionMatrix();
+
+            renderer.setSize(w, h);
+        });
+
+        window.addEventListener('load', async () => {
+            updateCoordsDisplay();
+            initDefaultPOIs(state.userLat, state.userLon);
+
+            // Tentative automatique de démarrage des capteurs (sur desktop, bascule en mode simulation)
+            startGeolocation();
+            await startCameraAR();
+            requestOrientationSensors();
+
+            // Sur grand écran (PC), on ouvre par défaut la liste des cibles pour faciliter le test
+            if (window.innerWidth >= 768) {
+                panelPoi.classList.remove('hidden');
+            }
+
+            animate();
+        });
+    </script>
+</body>
+</html>
